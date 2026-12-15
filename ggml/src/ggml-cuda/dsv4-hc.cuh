@@ -10,3 +10,10 @@ void ggml_cuda_op_dsv4_hc_post(ggml_backend_cuda_context & ctx, ggml_tensor * ds
 // fused MUL(x, scale_in) -> ADD(base) -> SIGMOID -> SCALE, dst is the SCALE node
 void ggml_cuda_op_dsv4_hc_weights(ggml_backend_cuda_context & ctx, const ggml_tensor * x, const ggml_tensor * scale_in,
         const ggml_tensor * base, ggml_tensor * dst);
+
+// fused DSV4_HC_POST (identity comb) -> RMS_NORM -> MUL(w [n_embd, hc]), writes the hc_post and the mul results
+// gate_scale_in/gate_scale_out as in ggml_cuda_op_dsv4_hc_post; tail_*: x = tail_x + tail_shexp*sigmoid(tail_g) replaces hc_post->src[0]
+bool ggml_cuda_dsv4_hc_post_rms_norm_supported(const ggml_tensor * hc_post, const ggml_tensor * rms_norm, const ggml_tensor * mul);
+void ggml_cuda_op_dsv4_hc_post_rms_norm(ggml_backend_cuda_context & ctx, ggml_tensor * hc_post, ggml_tensor * rms_norm, ggml_tensor * mul,
+        const ggml_tensor * gate_scale_in, const ggml_tensor * gate_scale_out,
+        const ggml_tensor * tail_x = nullptr, const ggml_tensor * tail_shexp = nullptr, const ggml_tensor * tail_g = nullptr);

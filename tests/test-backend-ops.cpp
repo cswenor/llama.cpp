@@ -5533,6 +5533,72 @@ struct test_dsv4_hc_post : public test_dsv4_hc {
     }
 };
 
+// DSV4_HC_POST -> RMS_NORM -> MUL: the hc_post of qwen4exp with the norm of the next sublayer,
+// optionally with the gate chain of the post weights and the FFN tail that computes x
+struct test_dsv4_hc_post_norm : public test_dsv4_hc {
+    const int64_t n_embd;
+    const int64_t n_tokens;
+    const int     gate; // 0: no gate chain, 2: SIGMOID -> SCALE, 3: SCALE -> SIGMOID -> SCALE
+    const bool    tail; // x = moe + shexp*sigmoid(g)
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "DSV4_HC_POST_NORM";
+    }
+
+    std::string vars() override {
+        return VARS_TO_STR4(n_embd, n_tokens, gate, tail);
+    }
+
+    bool run_whole_graph() override { return true; }
+
+    test_dsv4_hc_post_norm(int64_t n_embd = 2048, int64_t n_tokens = 17, int gate = 2, bool tail = false)
+        : n_embd(n_embd), n_tokens(n_tokens), gate(gate), tail(tail) {}
+
+    std::vector<ggml_tensor *> fusion_test_nodes() override { return { hc_out, out }; }
+
+    ggml_tensor * hc_out = nullptr;
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * x = nullptr;
+        if (tail) {
+            ggml_tensor * moe = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_embd, n_tokens);
+            ggml_set_name(moe, "moe");
+            ggml_tensor * shexp = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_embd, n_tokens);
+            ggml_set_name(shexp, "shexp");
+            ggml_tensor * g = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1, n_tokens);
+            ggml_set_name(g, "g");
+            x = ggml_add(ctx, moe, ggml_mul(ctx, shexp, ggml_sigmoid(ctx, g)));
+        } else {
+            x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_embd, n_tokens);
+            ggml_set_name(x, "x");
+        }
+
+        ggml_tensor * residual = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_embd, hc, n_tokens);
+        ggml_set_name(residual, "residual");
+
+        ggml_tensor * post = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hc, n_tokens);
+        ggml_set_name(post, "post");
+        if (gate == 3) {
+            post = ggml_scale(ctx, ggml_sigmoid(ctx, ggml_scale(ctx, post, 1.0f / (float) hc)), 2.0f);
+        } else if (gate == 2) {
+            post = ggml_scale(ctx, ggml_sigmoid(ctx, post), 2.0f);
+        }
+
+        ggml_tensor * w = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_embd, hc);
+        ggml_set_name(w, "w");
+
+        hc_out = ggml_dsv4_hc_post(ctx, x, residual, post, nullptr);
+        ggml_set_name(hc_out, "hc_out");
+
+        // the hc_post output has another reader, as the residual of the next hc_post
+        ggml_tensor * xn = ggml_mul(ctx, ggml_rms_norm(ctx, hc_out, 1e-6f), w);
+        out = ggml_add(ctx, ggml_sum_rows(ctx, xn), ggml_sum_rows(ctx, hc_out));
+        ggml_set_name(out, "out");
+        return out;
+    }
+};
+
 // MUL -> ADD -> SIGMOID -> SCALE of the pre/post weights, used by HC_PRE and HC_POST
 struct test_dsv4_hc_weights : public test_case {
     const int64_t n_embd;
@@ -13296,6 +13362,16 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         test_cases.emplace_back(new test_dsv4_hc_weights(31,   n_tokens, true));
         test_cases.emplace_back(new test_dsv4_hc_weights(31,   n_tokens, false, true));
     }
+    for (int gate : { 0, 2, 3 }) {
+        for (bool tail : { false, true }) {
+            test_cases.emplace_back(new test_dsv4_hc_post_norm(2048, 17, gate, tail));
+        }
+    }
+    test_cases.emplace_back(new test_dsv4_hc_post_norm(128, 33, 2, true));
+    test_cases.emplace_back(new test_dsv4_hc_post_norm(1024, 5, 3, false));
+    test_cases.emplace_back(new test_dsv4_hc_post_norm(4096, 9, 2, true));
+    test_cases.emplace_back(new test_dsv4_hc_post_norm(8192, 3, 2, false));
+    test_cases.emplace_back(new test_dsv4_hc_post_norm(2048, 1, 2, false));
     test_cases.emplace_back(new test_dsv4_hc_post(1, 1));
     test_cases.emplace_back(new test_dsv4_hc_post(31, 17));
     test_cases.emplace_back(new test_dsv4_hc_post(128, 257));
